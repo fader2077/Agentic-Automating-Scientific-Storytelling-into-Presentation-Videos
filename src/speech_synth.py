@@ -69,17 +69,7 @@ def pronounce_decimal(value):
 
 
 def normalize_tts_prompt(text):
-    text = re.sub(r"\bTrustCLIP\b", "Trust Clip", text)
-    text = re.sub(r"\bCLIP\b", "clip", text)
-    text = re.sub(r"\bFine[- ]?Tuning\b", "fine tuning", text, flags=re.IGNORECASE)
-    text = re.sub(r"\bfine[- ]?tuned\b", "fine tuned", text, flags=re.IGNORECASE)
-    text = re.sub(r"\bfine[- ]?tune\b", "fine tune", text, flags=re.IGNORECASE)
-    text = re.sub(r"\bpre[- ]?trained\b", "pre trained", text, flags=re.IGNORECASE)
-    text = re.sub(r"\bzero[- ]?shot\b", "zero shot", text, flags=re.IGNORECASE)
-    text = re.sub(r"\bcross[- ]?modal\b", "cross modal", text, flags=re.IGNORECASE)
-    text = re.sub(r"\bdual[- ]?modal\b", "dual modal", text, flags=re.IGNORECASE)
-    text = re.sub(r"\bDelta\s+S\b", "delta ess", text)
-    text = re.sub(r"\bASR\b", "attack success rate", text)
+    """Spoken form for F5TTS. Every rule is token-local, so spoken_word_counts can map spoken words back."""
 
     def percent_repl(match):
         return f"{pronounce_decimal(match.group(1))} percent"
@@ -89,6 +79,12 @@ def normalize_tts_prompt(text):
     text = re.sub(r"\s*[-–—]\s*", " ", text)
     text = re.sub(r"\s+", " ", text).strip()
     return text
+
+
+def spoken_word_counts(display_text):
+    """How many spoken words each displayed word becomes ("39.6%" -> 4); None if the mapping does not add up."""
+    counts = [len(normalize_tts_prompt(token).split()) for token in display_text.split()]
+    return counts if sum(counts) == len(normalize_tts_prompt(display_text).split()) else None
 
 
 def inference_f5(text_prompt, save_path, ref_audio, ref_text, f5tts=None, speed=1.0):
@@ -218,7 +214,7 @@ def synthesize_slide_audio(
     voice_speed=1.0,
     sentence_pause=0.0,
 ):
-    with open(script_path, 'r') as f: script_with_cursor = ''.join(f.readlines())
+    with open(script_path, 'r', encoding='utf-8') as f: script_with_cursor = ''.join(f.readlines())
     parsed_speech = parse_script(script_with_cursor)
     
     os.makedirs(speech_save_dir, exist_ok=True)
@@ -241,7 +237,11 @@ def synthesize_slide_audio(
             chunks = [normalize_tts_prompt(subtitle)]
             slide_manifest = {"slide_index": slide_idx, "chunks": [], "audio_file": speech_result_path}
             inference_f5(chunks[0], speech_result_path, ref_audio, ref_text, f5tts=f5tts, speed=voice_speed)
-            slide_manifest["chunks"].append({"text": chunks[0], "start": 0.0, "end": wav_duration(speech_result_path)})
+            display = " ".join(subtitle.split())  # subtitles show the written text ("39.6%"), timed by the spoken one
+            slide_manifest["chunks"].append({
+                "text": chunks[0], "display": display, "spoken_counts": spoken_word_counts(display),
+                "start": 0.0, "end": wav_duration(speech_result_path),
+            })
             manifest["slides"].append(slide_manifest)
             continue
 

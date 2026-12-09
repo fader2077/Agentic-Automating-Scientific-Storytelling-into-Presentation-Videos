@@ -3,8 +3,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from src.agentic_frameworks import run_agentic_trace
-from src.aimooc_schema import AIMOOCSpec, CoursePlan, LessonPlan, ModulePlan, SourceManifest, write_json, write_model
+from src.aimooc_schema import AIMOOCSpec, CoursePlan, LessonPlan, ModulePlan, SourceManifest, write_model
 
 
 def compact_objective_pool(spec: AIMOOCSpec) -> list[str]:
@@ -70,10 +69,4 @@ def build_course_plan(project_id: str, manifest: SourceManifest, spec: AIMOOCSpe
 def write_course_plan(result_dir: Path, manifest: SourceManifest, spec: AIMOOCSpec) -> CoursePlan:
     plan = build_course_plan(manifest.project_id, manifest, spec)
     write_model(result_dir / "course_plan.json", plan)
-    trace = run_agentic_trace(
-        spec.agentic_framework,
-        manifest.project_id,
-        ["SourceIngestionAgent", "CourseUnderstandingAgent", "CoursePlannerAgent", "ModulePlannerAgent", "LessonBuilderAgent"],
-    )
-    write_json(result_dir / "agentic_trace.json", trace)
     return plan

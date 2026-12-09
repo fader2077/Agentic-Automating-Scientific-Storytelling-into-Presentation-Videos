@@ -3,12 +3,12 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Control Room</title>
+    <title>Paper2Video Studio</title>
     <link rel="stylesheet" href="/static/styles.css" />
   </head>
   <body>
     <div class="topbar">
-      <div class="topbar-title">Control Room</div>
+      <div class="topbar-title"><span class="brand-mark">P2V</span> Paper2Video Studio <span class="brand-sub">論文報告影片工作台</span></div>
       <nav class="topbar-nav">
         <a class="active" href="/">Run</a>
         <a href="/history">Task History</a>
@@ -53,7 +53,7 @@
           </label>
           <div class="panel-subsection">
             <div class="subsection-title">Runtime Controls</div>
-            <p class="help-text">These controls set the count budget shown by each agent/tool stage in the monitor. Higher counts keep the visible stage open longer; real OCR, model, TTS, and render time still depends on the local runtime.</p>
+            <p class="help-text">These controls set the count budget shown by each stage in the monitor. Higher counts keep the visible stage open longer; real OCR, model, TTS, and render time still depends on the local runtime.</p>
             <div class="grid two compact-grid">
               <label><span>Ingest Count</span><input id="step_ticks_ingest" type="number" min="10" max="60" step="1" /></label>
               <label><span>Planner Count</span><input id="step_ticks_planner" type="number" min="10" max="60" step="1" /></label>
@@ -74,6 +74,22 @@
       </aside>
 
       <main class="workspace">
+        <section class="panel flow-panel">
+          <div class="panel-header flow-header">
+            <div>
+              <p class="eyebrow">Pipeline Flow · 流程</p>
+              <h2>From paper to presentation video</h2>
+            </div>
+            <div class="flow-legend">
+              <span class="legend pending">pending</span>
+              <span class="legend running">running</span>
+              <span class="legend completed">done</span>
+              <span class="legend failed">failed</span>
+            </div>
+          </div>
+          <div id="flow" class="flow" role="list"></div>
+          <div id="flow-detail" class="flow-detail">Click a step to see what it did and what it produced. 點選任一步驟查看結果。</div>
+        </section>
         <section class="panel ingest">
           <div class="panel-header">
             <p class="eyebrow">Source Intake</p>
@@ -93,11 +109,11 @@
             <div class="grid two">
               <label>
                 <span>Target length (minutes)</span>
-                <input id="desired_minutes" name="desired_minutes" type="number" min="1" max="20" value="6" />
+                <input id="desired_minutes" name="desired_minutes" type="number" min="1" max="60" value="20" />
               </label>
               <label>
-                <span>Target slide count</span>
-                <input id="target_slide_count" name="target_slide_count" type="number" min="5" max="30" value="12" />
+                <span>Slide count (blank = auto)</span>
+                <input id="target_slide_count" name="target_slide_count" type="number" min="5" max="80" placeholder="auto" />
               </label>
             </div>
             <div class="grid two">
@@ -106,18 +122,17 @@
                 <select id="preferred_slide_style" name="preferred_slide_style"></select>
               </label>
               <label>
-                <span>Agentic framework</span>
-                <select id="agentic_framework" name="agentic_framework">
-                  <option value="langgraph">LangGraph</option>
-                  <option value="hermes_adapter">Hermes Adapter</option>
-                  <option value="openclaw_adapter">OpenClaw Adapter</option>
+                <span>Subtitles</span>
+                <select id="subtitle_language" name="subtitle_language">
+                  <option value="bilingual">中英雙語 Bilingual</option>
+                  <option value="en">English only</option>
                 </select>
               </label>
               <label>
                 <span>Avatar presenter</span>
                 <select id="avatar_mode" name="avatar_mode">
-                  <option value="presenter_card">Presenter card</option>
                   <option value="none">No avatar</option>
+                  <option value="presenter_card">Presenter card</option>
                 </select>
               </label>
               <label>
@@ -154,7 +169,10 @@
             <div class="status-pill" id="task-status-pill">idle</div>
           </div>
           <div id="queue-summary" class="queue-strip">Queue is idle.</div>
-          <div id="steps" class="steps"></div>
+          <details class="trace">
+            <summary>Agent and tool trace</summary>
+            <div id="steps" class="steps"></div>
+          </details>
           <div class="log-shell">
             <div class="log-title">Execution log</div>
             <pre id="task-log"></pre>
@@ -163,24 +181,10 @@
 
         <section class="panel tools-panel">
           <div class="panel-header">
-            <p class="eyebrow">Agents, Skills, Tools</p>
+            <p class="eyebrow">Tools</p>
             <h2>Runtime capabilities</h2>
           </div>
-          <div id="agent-catalog" class="agent-catalog"></div>
           <div id="tool-catalog" class="tool-catalog"></div>
-        </section>
-
-        <section class="panel graph-panel">
-          <div class="panel-header">
-            <p class="eyebrow">LangGraph Orchestration</p>
-            <h2>Agentic graph</h2>
-          </div>
-          <div id="agent-graph-summary" class="status-card">Graph status pending.</div>
-          <div id="agent-graph" class="agent-graph"></div>
-          <div class="log-shell graph-log-shell">
-            <div class="log-title">Graph tool call trace</div>
-            <pre id="agent-graph-calls"></pre>
-          </div>
         </section>
 
         <section class="panel ocr-panel">
@@ -206,22 +210,6 @@
     </div>
 
 
-    <div id="skills-editor" class="modal hidden" aria-hidden="true">
-      <div class="modal-card">
-        <div class="modal-head">
-          <div>
-            <p class="eyebrow">Agent Skills</p>
-            <h2 id="skills-editor-title">Edit skills.md</h2>
-          </div>
-          <button type="button" id="skills-editor-close" class="icon-button">Close</button>
-        </div>
-        <textarea id="skills-editor-text" class="skills-editor-text" spellcheck="false"></textarea>
-        <div class="modal-actions">
-          <p id="skills-editor-status" class="status-line"></p>
-          <button type="button" id="skills-editor-save" class="primary">Save skills.md</button>
-        </div>
-      </div>
-    </div>
     <script src="/static/app.js"></script>
   </body>
 </html>

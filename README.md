@@ -16,55 +16,27 @@ The single-PDF pipeline uses MinerU OCR, local Ollama planning, Beamer slides, F
 - Choose slide style templates with visual previews: Clean Academic, Dense Methods, Visual Results, and Teaching Walkthrough.
 - Run MinerU OCR and expose extracted figures, tables, charts, code blocks, and formulas in the UI.
 - Generate Beamer slides with OCR-grounded visual assets.
+- Export an editable `slides.pptx`: the same slides as native text, narration as speaker notes, an appendix with every figure and table the paper yields, and the paper's reference list.
 - Generate slide narration, subtitles, cursor paths, per-slide speech, and final MP4.
-- Inspect every agent and tool used by the runtime.
-- Open and edit each agent `skills.md` from the web UI.
-- Inspect the LangGraph-backed agent handoff graph at `/api/agent-graph`.
-- Use `/aimooc` for multi-source course building with React, Tailwind CSS, SQLite project history, framework selection, feedback revisions, and avatar-mode selection.
+- Inspect every tool stage used by the runtime.
+- Use `/aimooc` for multi-source course building with React, Tailwind CSS, SQLite project history, feedback revisions, and avatar-mode selection.
 - Switch between the original single-PDF video generator and the multi-source AIMOOC builder from `http://127.0.0.1:8008`.
-- Select `langgraph`, `hermes_adapter`, or `openclaw_adapter` from the UI without replacing the native LangGraph graph.
 - Add a presenter-card avatar overlay to the final single-PDF MP4 and to AIMOOC lesson videos. The default local avatar lookup path is `web/avatar/kafka.jpg`.
 - Generate a real AIMOOC teaching video directly from multiple selected PDF sources. The system merges selected PDFs into `source_bundle.pdf`, runs the real OCR-to-video pipeline, then attaches the resulting `video.mp4` and avatar-integrated `avatar_video.mp4` to lesson artifacts.
 - Review the generated multi-source course video directly in the `/aimooc` Active Package panel, including base MP4, slides, subtitles, script, `sat.json`, and run log links.
 
-## Agents
+## Pipeline
 
-- `IngestionAgent`: receives uploaded PDFs, reads the upload manifest, runs MinerU OCR routing, and builds the OCR asset manifest used by slides and inspection.
-- `PlannerAgent`: summarizes OCR content, allocates slide budget, calls the local Ollama text model, and prepares the talk structure.
-- `SlideBuilderAgent`: writes Beamer frames, grounds OCR figures/tables/formulas into slides, and renders slide images.
-- `ScriptAgent`: builds speaker notes, subtitle chunks, pacing hints, and cursor beat anchors.
-- `SpeechAgent`: prepares reference voice metadata, stages F5TTS jobs, and generates per-slide narration audio.
-- `GroundingAgent`: reads slide regions, aligns narration beats to visual focus targets, and writes cursor routes.
-- `RenderAgent`: packages slide images, audio, subtitles, cursor overlay, and final MP4 artifacts through ffmpeg.
-- `SourceIngestionAgent`: receives multiple uploaded sources and writes priority/role-aware source manifests.
-- `CourseUnderstandingAgent`: keeps primary/reference/prerequisite/assignment/reading sources separate for course planning.
-- `CoursePlannerAgent`: builds syllabus, modules, lessons, and pacing from structured course specs.
-- `LessonBuilderAgent`: writes per-lesson slides, scripts, quizzes, and lesson manifests.
-- `QuizAgent`: creates objective-aligned formative checks.
-- `FeedbackAgent`: maps user feedback to artifact-level revision targets.
-- `RevisionAgent`: creates versioned revisions without overwriting prior artifacts.
-- `AvatarDirectorAgent`: writes presenter-card/avatar policy and per-lesson avatar manifests.
-- `CoursePackagerAgent`: writes the final course package manifest.
-
-Each agent has an editable skills file under `src/agents/*/skills.md`. The web UI `Runtime capabilities` panel has `Open` and `Edit skills.md` controls for each agent.
-
-## Agentic Graph
-
-The control room builds an explicit LangGraph state graph from `src/agents/manifest.json` and `src/tools/manifest.json`:
+`src/real_pipeline.py` runs one sequential pipeline; each stage feeds the next:
 
 ```text
-SupervisorAgent
-  -> IngestionAgent
-  -> PlannerAgent
-  -> [SlideBuilderAgent -> VisualAuditorAgent] and [ScriptAgent -> SpeechAgent]
-  -> ArtifactJoinAgent
-  -> GroundingAgent
-  -> RenderAgent
+MinerU OCR (ocr_assets.py) -> pacing (pacing.py) -> slide plan with Ollama (deck_plan.py)
+  -> Beamer slides + vision audit (slides.py, visual_audit.py) -> F5TTS narration (speech_synth.py)
+  -> forced-aligned subtitles and translation (media.py) -> grounded cursor (cursor_grounding.py) -> ffmpeg MP4
 ```
 
-The graph is exposed by `/api/agent-graph`, included in `/api/health`, and rendered in the Run page `Agentic graph` panel with node edges and tool-call trace. It uses a supervisor, conditional routes, parallel fanout, join gating, and repair cycles. Each graph node owns its declared skills and tools. The real pipeline subprocess still performs the heavy OCR, model, TTS, cursor, and ffmpeg work; LangGraph provides the inspectable agent handoff contract in the web orchestration layer.
-
-The AIMOOC UI also exposes agentic framework selection. `langgraph` keeps the existing native graph. `hermes_adapter` records a Hermes-compatible delegated-agent trace for AIMOOC planning without replacing the stable LangGraph implementation. `openclaw_adapter` records an OpenClaw-style autonomous-agent trace for the same AIMOOC stages. Both adapters are selectable and inspectable even when the optional third-party package is not installed; the API marks them as `adapter` mode.
+The web UI shows these stages live as a flow diagram. There is no agent framework: the only model calls are the Ollama
+planning/review/translation prompts and the vision audit, and the stages always run in this order.
 
 ## Tools
 
@@ -81,7 +53,6 @@ result/aimooc_projects/<project_id>/
   source_manifest.json
   course_spec.json
   course_plan.json
-  agentic_trace.json
   avatar_config.json
   course_package_manifest.json
   course_video_manifest.json
@@ -89,6 +60,7 @@ result/aimooc_projects/<project_id>/
     3_merage.mp4
     sat.json
     latex_proj/slides.pdf
+    slides.pptx
   module_01_lesson_01/
     slides.json
     script.json
@@ -124,7 +96,7 @@ This repository supports:
 
 ## Runtime Controls
 
-`Runtime Controls` are count budgets used by the web monitor for visible agent/tool progress. Raising a count keeps that stage open longer in the monitor and task replay. It does not force real OCR, Ollama, TTS, LaTeX, or ffmpeg to take that exact amount of time. Real runtime depends on GPU, document length, model speed, OCR complexity, and speech duration.
+`Runtime Controls` are count budgets used by the web monitor for visible stage progress. Raising a count keeps that stage open longer in the monitor and task replay. It does not force real OCR, Ollama, TTS, LaTeX, or ffmpeg to take that exact amount of time. Real runtime depends on GPU, document length, model speed, OCR complexity, and speech duration.
 
 The requested `Target length (minutes)` controls desired talk length and slide budget. The planner currently maps this to a bounded academic deck size, then the narration stage expands or trims speaker text. Actual final video length may still differ because F5TTS speech speed and slide count determine the final MP4 duration.
 
@@ -136,16 +108,24 @@ Visual labels are inferred from captions as well as MinerU asset type, so a tabl
 
 ## Runtime Layout
 
-- `web/app.py`: FastAPI control room, queue, task state, artifacts, settings, agent/skill APIs, and web routes.
-- `web/static/`: browser UI for upload, settings, model/style selectors, history, replay, agents, tools, OCR assets, and output preview.
+- `web/app.py`: FastAPI control room, queue, task state, artifacts, settings, and web routes.
+- `web/static/`: browser UI for upload, settings, model/style selectors, history, replay, tools, OCR assets, and output preview.
 - `web/test_api.py`: backend and API smoke tests.
-- `src/real_pipeline.py`: real OCR-to-video pipeline.
+- `src/real_pipeline.py`: real OCR-to-video pipeline entrypoint (`run_pipeline`, CLI). Re-exports the stage functions below so `src.real_pipeline.*` entrypoints keep working.
+- `src/pipeline_utils.py`: subprocess/JSON/event helpers, reference-voice resolution, Ollama client.
+- `src/ocr_assets.py`: MinerU OCR, OCR asset manifest, visual asset scoring and selection. Figures and tables are re-cropped from the original PDF at about 288 dpi using MinerU's boxes, after removing any image repeated on half the pages (watermarks, logos). MinerU output is cached in `result/.mineru_cache/` by PDF hash, so re-running the same paper skips OCR.
+- `src/deck_plan.py`: deck prompt, slide/word budgets, narration expansion, plan validation. After long decks are written part by part, the model reviews the whole deck once and any slide that only recaps, links or previews other slides is rewritten from its part's source.
+- `src/pptx_export.py`: editable PowerPoint export (python-pptx). Re-export a finished job with `python src/pptx_export.py result/web_jobs/<id>`.
+- `src/slides.py`: Beamer writing/compilation, slide images, script file. Academic Metropolis theme (navy/orange, Fira Sans, section name in the footer); figures carry only the paper's own caption. Wide tables switch to a stacked layout (two bullets, table across the slide). The bottom 15% of every slide is kept free for the burned-in subtitles. Simple inline math such as `$s_{i,l,k}$` is kept as math.
+- `src/visual_audit.py`: the local vision model (`--vision_model`, default `--model`) drops watermark/logo/blank OCR crops, the text model assigns at most one figure per slide, then rendered slides are reviewed at 720p and repaired (swap or remove a wrong figure, stacked layout, smaller text, drop a bullet) for up to `--visual_audit_rounds` rounds (default 3, `0` disables). Text overflow into the footline is also measured from the PDF itself, so text-only slides are checked without the vision model. Slides are rendered at exactly 1280x720, the video size, so cursor coordinates match the video. Results: `visual_audit_assets.json`, `visual_audit.json`.
+- `src/media.py`: audio timing, subtitles (SRT), page clips, subtitle burn-in. Subtitles are timed by forced alignment of the known narration to the audio (torchaudio wav2vec2), so a cue appears when its first word is spoken. `--subtitle_language bilingual` (default) adds a Traditional Chinese line, translated per slide by the Ollama model and split at Chinese punctuation to follow the English cues. Translation runs while F5TTS synthesizes; OpenCC `s2tw` normalizes the script, and lines with leftover ordinary English words are re-translated once.
+- `src/cursor_grounding.py`: the cursor follows the narration. Each sentence is matched to the slide line or figure it shares the most words with (positions read from the Beamer PDF) and the cursor moves there when the sentence starts.
 - `src/aimooc_pipeline.py`: multi-source AIMOOC package builder and lesson video packager.
 - `src/avatar_renderer.py`: presenter-card avatar overlay and lesson avatar manifest writer.
 - `src/cursor_router.py`: deterministic cursor route generation through `build_cursor_timeline`.
 - `src/cursor_overlay.py`: cursor overlay rendering through `render_cursor_overlay_timeline`.
 - `src/speech_synth.py`: F5TTS per-slide speech generation through `synthesize_slide_audio`.
-- `src/agents/`: agent catalog and per-agent `skills.md` files.
+- `src/pacing.py`: slide count and per-slide word budget for the requested talk length.
 - `src/tools/manifest.json`: runtime tool registry.
 
 Runtime/generated data is ignored by git:
@@ -162,11 +142,10 @@ Install these on the local machine:
 
 - Python 3.12
 - CUDA-capable PyTorch for GPU OCR/TTS/cursor workloads
-- MinerU CLI
+- MinerU CLI (the pipeline prefers the `mineru` next to its own Python, so a stale one earlier on `PATH` is ignored; MinerU needs `transformers<5`)
 - Ollama running locally at `http://127.0.0.1:11434`
 - Ollama model `qwen3.6:27b` or another selected local text model
 - Optional local vision model listed by Ollama for future vision calls
-- LangGraph for the inspectable agent handoff DAG
 - F5TTS dependencies
 - ffmpeg and ffprobe
 - LaTeX distribution with `pdflatex`
@@ -190,7 +169,7 @@ If that file is missing, `src/real_pipeline.py` first uses the bundled F5TTS `ba
 
 Cursor overlay does not require a repository image asset. `src/cursor_overlay.py` draws the cursor directly with an ffmpeg `drawbox` filter from `cursor.json`.
 
-The requested duration is treated as a pacing target, not a hard fill requirement; outputs may finish up to about one minute short to preserve natural speech. A LangGraph pacing planner chooses final slide count, content-slide budget, per-slide word budget, F5TTS speed policy, and subtitle source. If the user selects 12 slides, the pipeline targets 12 final Beamer pages including title and roadmap. F5TTS now runs at natural speed with one synthesis call per slide, matching the earlier stable voice behavior and avoiding artificial pauses around punctuation, hyphenated terms, or acronyms. Duration is controlled by agent-assigned script budget instead of slowing the synthesizer or padding silence. Long talks raise the script word budget so the narration reaches the target by adding natural teaching context, not by stretching audio. ScriptAgent expands short narration with varied academic bridge sentences and avoids repeated checklist openers. Burned-in subtitles are generated from a WhisperX ASR pass over the generated audio when available, then widened and held through each slide's narration window so spoken words and visible subtitles stay aligned.
+The requested duration is treated as a pacing target, not a hard fill requirement; outputs may finish up to about one minute short to preserve natural speech. `src/pacing.py` chooses the final slide count, content-slide budget and per-slide word budget. If the user selects 12 slides, the pipeline targets 12 final Beamer pages including title and roadmap. F5TTS now runs at natural speed with one synthesis call per slide, matching the earlier stable voice behavior and avoiding artificial pauses around punctuation, hyphenated terms, or acronyms. Duration is controlled by the script word budget instead of slowing the synthesizer or padding silence. Long talks raise the script word budget so the narration reaches the target by adding natural teaching context, not by stretching audio. The planner expands short narration with varied academic bridge sentences and avoids repeated checklist openers. Burned-in subtitles are generated from a WhisperX ASR pass over the generated audio when available, then widened and held through each slide's narration window so spoken words and visible subtitles stay aligned.
 
 Narration mode is explicit. Single-PDF runs use `--narration_mode paper`, so generated scripts use presentation/paper wording and avoid course-only phrases such as "at this point in the lesson." AIMOOC multi-source runs call the same renderer with `--narration_mode course`, so lesson wording is allowed only for teaching-video packages.
 
