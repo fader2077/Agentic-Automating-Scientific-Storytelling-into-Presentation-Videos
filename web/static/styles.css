@@ -799,3 +799,235 @@ select {
   line-height: 1.45;
   resize: vertical;
 }
+
+/* ---- Paper2Video Studio theme (matches the Beamer deck: navy + orange) ---- */
+:root {
+  --bg: #f3f5f9;
+  --panel: #ffffff;
+  --ink: #1b2a41;
+  --muted: #5b6678;
+  --line: #e3e7ee;
+  --accent: #1b2a41;
+  --accent-2: #e07a1f;
+  --ok: #1f8a4c;
+  --running: #e07a1f;
+  --danger: #c23b3b;
+  --shadow: 0 1px 2px rgba(27, 42, 65, 0.06), 0 8px 24px rgba(27, 42, 65, 0.06);
+}
+
+body {
+  background: var(--bg);
+  font-family: "Segoe UI", "Microsoft JhengHei", "Noto Sans TC", sans-serif;
+}
+
+.topbar {
+  padding: 12px 22px;
+  background: var(--accent);
+  color: #fff;
+}
+
+.topbar-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 18px;
+  letter-spacing: 0.2px;
+}
+
+.brand-mark {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--accent-2);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.brand-sub {
+  font-size: 13px;
+  font-weight: 400;
+  opacity: 0.7;
+}
+
+.topbar-nav a {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.topbar-nav a.active,
+.button-link {
+  background: var(--accent-2);
+}
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  border-radius: 12px;
+}
+
+button.primary {
+  background: var(--accent-2);
+  border-color: var(--accent-2);
+  color: #fff;
+}
+
+.eyebrow {
+  color: var(--accent-2);
+  letter-spacing: 0.08em;
+}
+
+/* Flow diagram: one node per stage, connectors light up as stages finish. */
+.flow-panel {
+  grid-column: 1 / -1;
+}
+
+.flow-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.flow-legend {
+  display: flex;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.legend::before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: #c5ccd8;
+}
+
+.legend.running::before { background: var(--running); }
+.legend.completed::before { background: var(--ok); }
+.legend.failed::before { background: var(--danger); }
+
+.flow {
+  display: flex;
+  align-items: center;
+  overflow-x: auto;
+  padding: 18px 4px 10px;
+}
+
+.flow-node {
+  flex: 0 0 132px;
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  padding: 14px 8px 12px;
+  border: 2px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  color: var(--ink);
+  cursor: pointer;
+  transition: border-color 0.2s, box-shadow 0.2s, transform 0.2s;
+}
+
+.flow-node:hover { transform: translateY(-2px); }
+.flow-node.selected { box-shadow: 0 0 0 3px rgba(224, 122, 31, 0.25); }
+
+.flow-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: #e8ecf2;
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.flow-zh { font-size: 15px; font-weight: 700; }
+.flow-en { font-size: 11px; color: var(--muted); }
+.flow-time { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.flow-node.running { border-color: var(--running); animation: flow-pulse 1.4s ease-in-out infinite; }
+.flow-node.running .flow-icon { background: var(--running); color: #fff; }
+.flow-node.completed { border-color: var(--ok); }
+.flow-node.completed .flow-icon { background: var(--ok); color: #fff; }
+.flow-node.failed { border-color: var(--danger); }
+.flow-node.failed .flow-icon { background: var(--danger); color: #fff; }
+
+@keyframes flow-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(224, 122, 31, 0.35); }
+  50% { box-shadow: 0 0 0 8px rgba(224, 122, 31, 0); }
+}
+
+.flow-link {
+  flex: 1 0 22px;
+  height: 3px;
+  min-width: 22px;
+  background: #d5dbe5;
+  position: relative;
+}
+
+.flow-link::after {
+  content: "";
+  position: absolute;
+  right: -1px;
+  top: -4px;
+  border: 5px solid transparent;
+  border-left: 7px solid #d5dbe5;
+}
+
+.flow-link.done { background: var(--ok); }
+.flow-link.done::after { border-left-color: var(--ok); }
+
+.flow-link.active {
+  background: repeating-linear-gradient(90deg, var(--running) 0 8px, transparent 8px 14px);
+  background-size: 28px 3px;
+  animation: flow-dash 0.8s linear infinite;
+}
+
+@keyframes flow-dash { to { background-position: 28px 0; } }
+
+.flow-detail {
+  margin-top: 8px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: #f7f9fc;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.flow-detail-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.flow-detail-zh { font-size: 17px; font-weight: 700; color: var(--ink); }
+.flow-detail-en { font-size: 13px; }
+
+.flow-result {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 14px;
+  margin: 10px 0;
+  font-size: 13px;
+}
+
+.flow-result dt { color: var(--muted); text-transform: capitalize; }
+.flow-result dd { margin: 0; color: var(--ink); font-variant-numeric: tabular-nums; word-break: break-all; }
+
+.flow-calls { margin: 8px 0 0; padding-left: 18px; font-size: 13px; }
+
+.trace summary {
+  cursor: pointer;
+  margin: 10px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.flow-panel { padding: 18px 22px; }
+.flow-node { flex: 1 1 112px; min-width: 104px; }
+.flow-link { flex: 0 1 26px; min-width: 14px; }

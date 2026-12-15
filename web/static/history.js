@@ -39,7 +39,7 @@ function renderHistory(queue, tasks) {
         <div class="status-card">Task ${task.id}</div>
       </div>
       <div class="actions">
-        <a class="button-link" href="/replay/${task.id}">Open Replay</a>
+        <a class="button-link" href="/?task=${task.id}">Open Flow</a> <a class="button-link" href="/replay/${task.id}">Open Replay</a>
       </div>
     `;
     historyList.appendChild(card);

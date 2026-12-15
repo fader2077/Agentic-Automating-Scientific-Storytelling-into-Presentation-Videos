@@ -21,8 +21,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from src.agentic_graph import agentic_graph_status
-from src.agentic_frameworks import available_frameworks, normalize_framework
+from src.pacing import build_pacing_plan
 from src.aimooc_pipeline import run_aimooc_pipeline
 from src.aimooc_schema import AIMOOCSpec, FeedbackItem, SourceItem, SourceManifest, write_model
 from src.feedback_loop import revise_project, write_feedback_round
@@ -54,8 +53,6 @@ PIPELINE_PYTHON_CANDIDATES = [
     ROOT.parent / ".venv" / "Scripts" / "python.exe",
 ]
 PIPELINE_SCRIPT = ROOT.parent / "src" / "real_pipeline.py"
-AGENTS_DIR = ROOT.parent / "src" / "agents"
-AGENTS_MANIFEST = AGENTS_DIR / "manifest.json"
 TOOLS_MANIFEST = ROOT.parent / "src" / "tools" / "manifest.json"
 WEB_RESULT_DIR = ROOT.parent / "result" / "web_jobs"
 AIMOOC_RESULT_DIR = ROOT.parent / "result" / "aimooc_projects"
@@ -93,7 +90,6 @@ TASK_IO_LOCK = threading.Lock()
 QUEUE_EVENT = threading.Event()
 WORKER_THREAD: threading.Thread | None = None
 WORKER_ID = "control-room-worker-1"
-SKILL_EDIT_LOCK = threading.Lock()
 
 SLIDE_STYLE_TEMPLATES: list[dict[str, Any]] = [
     {
@@ -161,10 +157,10 @@ class SettingsPayload(BaseModel):
 class CreateTaskPayload(BaseModel):
     upload_id: str
     goal_prompt: str = Field(min_length=10)
-    desired_minutes: int = Field(ge=1, le=20)
-    target_slide_count: int = Field(default=12, ge=5, le=30)
+    desired_minutes: int = Field(ge=1, le=60)
+    target_slide_count: int | None = Field(default=None, ge=5, le=80)  # None: pacing.choose_total_slides decides
+    subtitle_language: str = Field(default="bilingual", pattern="^(en|bilingual)$")
     preferred_slide_style: str = Field(min_length=2)
-    agentic_framework: str = "langgraph"
     avatar_mode: str = "presenter_card"
     avatar_position: str = "bottom_right"
 
@@ -210,10 +206,6 @@ class OllamaTestPayload(BaseModel):
     ollama_url: str = Field(min_length=1)
     text_model: str = Field(min_length=1)
     vision_model: str = Field(min_length=1)
-
-class SkillsUpdatePayload(BaseModel):
-    content: str = Field(min_length=1, max_length=20000)
-
 
 def db_connect() -> sqlite3.Connection:
     conn = sqlite3.connect(PROJECT_DB)
@@ -522,40 +514,13 @@ def tool_map() -> dict[str, dict[str, Any]]:
     return {tool["key"]: tool for tool in tool_catalog()}
 
 
-def agent_catalog() -> list[dict[str, Any]]:
-    tools_by_key = tool_map()
-    agents = read_registry_json(AGENTS_MANIFEST)
-    normalized: list[dict[str, Any]] = []
-    for agent in agents:
-        skills_md_rel = Path(str(agent.get("skills_md", "")))
-        skills_md_path = (AGENTS_DIR / skills_md_rel).resolve()
-        tool_keys = [str(key) for key in agent.get("tools", [])]
-        normalized.append(
-            {
-                **agent,
-                "tools": [tools_by_key.get(key, {"key": key, "title": key}) for key in tool_keys],
-                "tool_keys": tool_keys,
-                "skills_md_path": str(skills_md_path),
-                "skills_md_url": f"/api/agents/{agent['key']}/skills.md",
-                "manifest_path": str(AGENTS_MANIFEST),
-            }
-        )
-    return normalized
-
-
-def resolve_agent_skills_md(agent_key: str) -> Path:
-    for agent in read_registry_json(AGENTS_MANIFEST):
-        if agent.get("key") == agent_key:
-            path = (AGENTS_DIR / str(agent.get("skills_md", ""))).resolve()
-            if not str(path).startswith(str(AGENTS_DIR.resolve())) or not path.exists():
-                raise HTTPException(status_code=404, detail="Agent skills file not found")
-            return path
-    raise HTTPException(status_code=404, detail="Agent not found")
-
-
 def estimate_content_slide_count(desired_minutes: int, target_slide_count: int | None = None) -> int:
     if target_slide_count:
         return int(target_slide_count)
+    try:  # same pacing the pipeline uses, so the UI shows the real slide budget
+        return int(build_pacing_plan(int(desired_minutes), None)["content_slides"])
+    except Exception:  # noqa: BLE001
+        pass
     minutes = max(1, int(desired_minutes))
     if minutes <= 3:
         return max(8, minutes * 3)
@@ -984,6 +949,7 @@ def mark_step_completed(task: dict[str, Any], step_key: str, message: str, data:
         return
     step["status"] = "completed"
     step["finished_at"] = now_ts()
+    step["result"] = data  # shown when the step's node is clicked in the flow view
     step["progress"] = 1.0
     step["tick_progress"] = step["tick_total"]
     for tool in step["tools"]:
@@ -1005,6 +971,7 @@ def finalize_task_artifacts(task: dict[str, Any], metadata: dict[str, Any]) -> N
         "ocr_markdown": artifact_paths.get("ocr_markdown"),
         "ocr_assets": artifact_paths.get("ocr_assets"),
         "slides_pdf": artifact_paths.get("slides_pdf"),
+        "slides_pptx": artifact_paths.get("slides_pptx"),
         "slides_tex": artifact_paths.get("slides_tex"),
         "script": artifact_paths.get("script"),
         "speech_manifest": artifact_paths.get("speech_manifest"),
@@ -1039,14 +1006,11 @@ def build_pipeline_command(task: dict[str, Any]) -> list[str]:
         task["result_dir"],
         "--desired_minutes",
         str(task["desired_minutes"]),
-        "--target_slides",
-        str(task.get("target_slide_count") or 12),
         "--goal_prompt",
         (
             f"{settings['system_prompt']}\n\n"
             f"User goal: {task['goal_prompt']}\n"
-            f"Style: {task['preferred_slide_style']}\n"
-            f"Agentic framework: {task.get('agentic_framework', 'langgraph')}"
+            f"Style: {task['preferred_slide_style']}"
         ),
         "--model",
         settings["text_model"],
@@ -1062,7 +1026,17 @@ def build_pipeline_command(task: dict[str, Any]) -> list[str]:
         str(ref_audio),
         "--ref_text",
         ref_text,
+        "--subtitle_language",
+        task.get("subtitle_language", "bilingual"),
     ]
+    if task.get("target_slide_count"):
+        command.extend(["--target_slides", str(task["target_slide_count"])])
+    vision_model = settings.get("vision_model")
+    if vision_model and vision_model != settings["text_model"]:
+        # An uninstalled vision model would make every audit call fail; then the text model (if multimodal) audits.
+        installed = probe_ollama(settings["ollama_url"]).get("models") or []
+        if vision_model in installed:
+            command.extend(["--vision_model", vision_model])
     avatar_mode = task.get("avatar_mode", "none")
     if avatar_mode != "none":
         command.extend(["--avatar_mode", avatar_mode, "--avatar_position", task.get("avatar_position", "bottom_right")])
@@ -1291,39 +1265,6 @@ def get_tools_manifest() -> dict[str, Any]:
     }
 
 
-@app.get("/api/agent-catalog")
-def get_agent_catalog() -> list[dict[str, Any]]:
-    return agent_catalog()
-
-
-@app.get("/api/agent-graph")
-def get_agent_graph() -> dict[str, Any]:
-    return agentic_graph_status(AGENTS_MANIFEST, TOOLS_MANIFEST)
-
-
-@app.get("/api/agent-frameworks")
-def get_agent_frameworks() -> list[dict[str, Any]]:
-    return available_frameworks()
-
-
-@app.get("/api/agents/{agent_key}/skills.md")
-def get_agent_skills(agent_key: str) -> FileResponse:
-    path = resolve_agent_skills_md(agent_key)
-    return FileResponse(str(path), media_type="text/markdown", filename=path.name)
-
-@app.put("/api/agents/{agent_key}/skills.md")
-def update_agent_skills(agent_key: str, payload: SkillsUpdatePayload) -> dict[str, Any]:
-    path = resolve_agent_skills_md(agent_key)
-    content = payload.content.rstrip() + "\n"
-    with SKILL_EDIT_LOCK:
-        path.write_text(content, encoding="utf-8")
-    return {
-        "ok": True,
-        "agent_key": agent_key,
-        "path": str(path),
-        "bytes": len(content.encode("utf-8")),
-    }
-
 @app.get("/api/queue")
 def get_queue() -> dict[str, Any]:
     refresh_queue_positions()
@@ -1415,7 +1356,7 @@ def create_aimooc_project(payload: CreateAIMOOCProjectPayload) -> dict[str, Any]
             item.title = selection.title
         source_items.append(item)
     manifest = build_source_manifest(project_id, source_items)
-    framework = normalize_framework(payload.agentic_framework)
+    framework = payload.agentic_framework
     spec = AIMOOCSpec(
         course_title=payload.course_title,
         audience=payload.audience,
@@ -1598,8 +1539,8 @@ def create_task(payload: CreateTaskPayload) -> dict[str, Any]:
         "goal_prompt": payload.goal_prompt,
         "desired_minutes": payload.desired_minutes,
         "target_slide_count": payload.target_slide_count,
+        "subtitle_language": payload.subtitle_language,
         "preferred_slide_style": payload.preferred_slide_style,
-        "agentic_framework": normalize_framework(payload.agentic_framework),
         "avatar_mode": payload.avatar_mode,
         "avatar_position": payload.avatar_position,
         "upload_id": payload.upload_id,
@@ -1676,6 +1617,8 @@ def get_task_artifact(task_id: str, artifact_name: str) -> FileResponse:
         media_type = "text/plain"
     elif artifact.suffix == ".mp4":
         media_type = "video/mp4"
+    elif artifact.suffix == ".pptx":
+        media_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
     return FileResponse(str(artifact), media_type=media_type, filename=artifact.name)
 
 
@@ -1712,8 +1655,6 @@ def health() -> JSONResponse:
             "ollama_url": settings["ollama_url"],
             "gpu": gpu_status(),
             "pipeline_python": str(resolve_pipeline_python()),
-            "agentic_graph": agentic_graph_status(AGENTS_MANIFEST, TOOLS_MANIFEST),
-            "agentic_frameworks": available_frameworks(),
             "queue": queue_state(),
         }
     )

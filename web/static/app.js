@@ -12,10 +12,6 @@ const sampleVideo = document.getElementById("sample-video");
 const artifactLinks = document.getElementById("artifact-links");
 const testOllamaButton = document.getElementById("test-ollama");
 const toolCatalogRoot = document.getElementById("tool-catalog");
-const agentCatalogRoot = document.getElementById("agent-catalog");
-const agentGraphSummary = document.getElementById("agent-graph-summary");
-const agentGraphRoot = document.getElementById("agent-graph");
-const agentGraphCalls = document.getElementById("agent-graph-calls");
 const ocrSummary = document.getElementById("ocr-summary");
 const ocrAssetsRoot = document.getElementById("ocr-assets");
 const queueSummary = document.getElementById("queue-summary");
@@ -23,21 +19,106 @@ const textModelSelect = document.getElementById("text_model");
 const visionModelSelect = document.getElementById("vision_model");
 const slideStyleSelect = document.getElementById("preferred_slide_style");
 const stylePreviewGrid = document.getElementById("style-preview-grid");
-const skillsEditor = document.getElementById("skills-editor");
-const skillsEditorTitle = document.getElementById("skills-editor-title");
-const skillsEditorText = document.getElementById("skills-editor-text");
-const skillsEditorStatus = document.getElementById("skills-editor-status");
-const skillsEditorSave = document.getElementById("skills-editor-save");
-const skillsEditorClose = document.getElementById("skills-editor-close");
 
 const STEP_KEYS = ["ingest", "planner", "slides", "script", "tts", "cursor", "compose"];
+const flowRoot = document.getElementById("flow");
+const flowDetail = document.getElementById("flow-detail");
+
+// One node per pipeline stage; artifacts are the files that stage produces.
+const FLOW_NODES = {
+  ingest: { zh: "OCR 解析", en: "MinerU OCR", icon: "1", artifacts: ["ocr_markdown", "ocr_assets"] },
+  planner: { zh: "大綱規劃", en: "Talk planning", icon: "2", artifacts: ["plan_json"] },
+  slides: { zh: "投影片＋審查", en: "Beamer + audit", icon: "3", artifacts: ["slides_pdf", "slides_pptx", "slides_tex"] },
+  script: { zh: "講稿", en: "Narration script", icon: "4", artifacts: ["script"] },
+  tts: { zh: "語音合成", en: "F5TTS voice", icon: "5", artifacts: ["speech_manifest"] },
+  cursor: { zh: "游標對位", en: "Cursor grounding", icon: "6", artifacts: ["cursor"] },
+  compose: { zh: "影片合成", en: "Subtitles + MP4", icon: "7", artifacts: ["subtitles", "video"] },
+};
+let flowTask = null;
+let selectedFlowKey = null;
+
+function stepSeconds(step) {
+  if (!step?.started_at) return null;
+  const end = step.finished_at || Date.now() / 1000;
+  return Math.max(0, end - step.started_at);
+}
+
+function formatSeconds(seconds) {
+  if (seconds === null || seconds === undefined) return "";
+  const s = Math.round(seconds);
+  return s >= 60 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s` : `${s}s`;
+}
+
+function flowStatus(step, task) {
+  if (!step) return "pending";
+  if (task?.status === "failed" && step.status === "running") return "failed";
+  return step.status || "pending";
+}
+
+function renderFlow(task) {
+  flowTask = task;
+  const steps = Object.fromEntries((task?.steps || []).map((step) => [step.key, step]));
+  flowRoot.innerHTML = STEP_KEYS.map((key, index) => {
+    const node = FLOW_NODES[key];
+    const step = steps[key];
+    const status = flowStatus(step, task);
+    const seconds = formatSeconds(stepSeconds(step));
+    const link = index < STEP_KEYS.length - 1
+      ? `<div class="flow-link ${status === "completed" ? "done" : ""} ${flowStatus(steps[STEP_KEYS[index + 1]], task) === "running" ? "active" : ""}"></div>`
+      : "";
+    return `
+      <button type="button" class="flow-node ${status} ${selectedFlowKey === key ? "selected" : ""}" data-key="${key}" role="listitem">
+        <span class="flow-icon">${status === "completed" ? "✓" : node.icon}</span>
+        <span class="flow-zh">${escapeHtml(node.zh)}</span>
+        <span class="flow-en">${escapeHtml(node.en)}</span>
+        <span class="flow-time">${escapeHtml(seconds || status)}</span>
+      </button>${link}`;
+  }).join("");
+  if (selectedFlowKey) renderFlowDetail(selectedFlowKey);
+}
+
+function renderFlowDetail(key) {
+  selectedFlowKey = key;
+  const node = FLOW_NODES[key];
+  const step = (flowTask?.steps || []).find((item) => item.key === key);
+  const status = flowStatus(step, flowTask);
+  const result = step?.result && Object.keys(step.result).length
+    ? `<dl class="flow-result">${Object.entries(step.result)
+        .filter(([, value]) => value !== null && value !== "" && typeof value !== "object")
+        .map(([name, value]) => `<dt>${escapeHtml(name.replaceAll("_", " "))}</dt><dd>${escapeHtml(String(value).split(/[\\/]/).slice(-2).join("/"))}</dd>`)
+        .join("")}</dl>`
+    : "";
+  const links = node.artifacts
+    .filter((name) => flowTask?.artifacts?.[name])
+    .map((name) => `<a href="${escapeHtml(flowTask.artifacts[name])}" target="_blank">${escapeHtml(name.replaceAll("_", " "))}</a>`)
+    .join("");
+  const calls = (step?.tools || [])
+    .map((tool) => `<li><strong>${escapeHtml(tool.title)}</strong> — ${escapeHtml(tool.recent_call || tool.purpose || "")}</li>`)
+    .join("");
+  flowDetail.innerHTML = `
+    <div class="flow-detail-head">
+      <div><span class="flow-detail-zh">${escapeHtml(node.zh)}</span> <span class="flow-detail-en">${escapeHtml(node.en)} · ${escapeHtml(step?.agent || "")}</span></div>
+      <span class="step-state ${escapeHtml(status)}">${escapeHtml(status)} ${escapeHtml(formatSeconds(stepSeconds(step)))}</span>
+    </div>
+    <p class="step-detail">${escapeHtml(step?.detail || "Not started yet.")}</p>
+    ${result}
+    ${links ? `<div class="artifact-links">${links}</div>` : ""}
+    ${key === "ingest" && flowTask?.id ? `<p class="help-text">Extracted figures and tables are listed in the OCR panel below.</p>` : ""}
+    ${calls ? `<ul class="flow-calls">${calls}</ul>` : ""}
+  `;
+  [...flowRoot.querySelectorAll(".flow-node")].forEach((item) => item.classList.toggle("selected", item.dataset.key === key));
+}
+
+flowRoot.addEventListener("click", (event) => {
+  const nodeButton = event.target.closest(".flow-node");
+  if (nodeButton) renderFlowDetail(nodeButton.dataset.key);
+});
 
 let uploadedPaper = null;
 let activeTaskId = null;
 let pollHandle = null;
 let currentSettings = {};
 let slideStyles = [];
-let activeSkillsAgent = null;
 
 async function request(url, options = {}) {
   const response = await fetch(url, options);
@@ -194,90 +275,6 @@ function renderToolCatalog(items = []) {
   });
 }
 
-function renderAgentCatalog(items = []) {
-  agentCatalogRoot.innerHTML = "";
-  items.forEach((item) => {
-    const tools = (item.tools || []).map((tool) => tool.title || tool.key || tool).join(", ");
-    const card = document.createElement("article");
-    card.className = "agent-card";
-    card.innerHTML = `
-      <div class="tool-card-top">
-        <h3>${escapeHtml(item.title || item.key)}</h3>
-        <div class="agent-actions">
-          <a class="skills-link" href="${escapeHtml(item.skills_md_url)}" target="_blank">Open</a>
-          <button type="button" class="skills-edit-button" data-agent-key="${escapeHtml(item.key)}">Edit skills.md</button>
-        </div>
-      </div>
-      <div class="tool-key">${escapeHtml(item.key)}</div>
-      <div class="agent-row"><strong>Skills</strong><span>${escapeHtml((item.skills || []).join(", "))}</span></div>
-      <div class="agent-row"><strong>Tools</strong><span>${escapeHtml(tools)}</span></div>
-    `;
-    agentCatalogRoot.appendChild(card);
-  });
-}
-
-function renderAgentGraph(graph = {}) {
-  const nodes = graph.nodes || [];
-  const edges = graph.edges || [];
-  agentGraphSummary.textContent = `${graph.framework || "graph"} | compiled ${Boolean(graph.compiled)} | ${graph.execution_model || ""} | nodes ${nodes.length} | edges ${edges.length}`;
-  agentGraphRoot.innerHTML = "";
-  nodes.forEach((node) => {
-    const outgoing = edges.filter((edge) => edge.source === node.key);
-    const card = document.createElement("article");
-    card.className = "graph-node";
-    card.innerHTML = `
-      <div class="graph-node-head">
-        <h3>${escapeHtml(node.key)}</h3>
-        <span class="tool-kind">${escapeHtml(node.stage || "agent")}</span>
-      </div>
-      <div class="agent-row"><strong>Skills</strong><span>${escapeHtml((node.skills || []).join(", "))}</span></div>
-      <div class="graph-edge-list">
-        ${outgoing.map((edge) => `<span>${escapeHtml(edge.type)} -> ${escapeHtml(edge.target)}</span>`).join("") || "<span>terminal</span>"}
-      </div>
-    `;
-    agentGraphRoot.appendChild(card);
-  });
-  agentGraphCalls.textContent = (graph.tool_call_check || []).join("\n");
-}
-
-async function openSkillsEditor(agentKey) {
-  activeSkillsAgent = agentKey;
-  skillsEditorTitle.textContent = `${agentKey} skills.md`;
-  skillsEditorStatus.textContent = "Loading...";
-  skillsEditor.classList.remove("hidden");
-  skillsEditor.setAttribute("aria-hidden", "false");
-  try {
-    skillsEditorText.value = await requestText(`/api/agents/${encodeURIComponent(agentKey)}/skills.md`);
-    skillsEditorStatus.textContent = "Loaded.";
-  } catch (error) {
-    skillsEditorStatus.textContent = error.message;
-  }
-}
-
-function closeSkillsEditor() {
-  activeSkillsAgent = null;
-  skillsEditor.classList.add("hidden");
-  skillsEditor.setAttribute("aria-hidden", "true");
-}
-
-async function saveSkillsEditor() {
-  if (!activeSkillsAgent) {
-    return;
-  }
-  skillsEditorStatus.textContent = "Saving...";
-  try {
-    await request(`/api/agents/${encodeURIComponent(activeSkillsAgent)}/skills.md`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: skillsEditorText.value }),
-    });
-    skillsEditorStatus.textContent = "Saved.";
-    await loadAgentCatalog();
-  } catch (error) {
-    skillsEditorStatus.textContent = error.message;
-  }
-}
-
 function renderOcrAssets(manifest = {}) {
   const counts = manifest.counts || {};
   const assets = manifest.assets || [];
@@ -373,6 +370,7 @@ function renderTask(task) {
   taskStatusPill.textContent = asDisplayText(task.status, "idle");
   progressFill.style.width = `${Math.round((task.progress || 0) * 100)}%`;
   renderSteps(task.steps || []);
+  renderFlow(task);
   taskLog.textContent = (task.log || []).join("\n");
   renderArtifacts(task.artifacts || {});
   if (task.status === "completed" && task.sample_video_url) {
@@ -447,14 +445,6 @@ async function loadSlideStyles() {
 
 async function loadToolCatalog() {
   renderToolCatalog(await request("/api/tool-catalog"));
-}
-
-async function loadAgentCatalog() {
-  renderAgentCatalog(await request("/api/agent-catalog"));
-}
-
-async function loadAgentGraph() {
-  renderAgentGraph(await request("/api/agent-graph"));
 }
 
 async function uploadPaper(file) {
@@ -532,10 +522,10 @@ taskForm.addEventListener("submit", async (event) => {
         upload_id: uploadedPaper.id,
         goal_prompt: raw.goal_prompt,
         desired_minutes: Number(raw.desired_minutes),
-        target_slide_count: Number(raw.target_slide_count || 12),
+        target_slide_count: raw.target_slide_count ? Number(raw.target_slide_count) : null,
+        subtitle_language: raw.subtitle_language || "bilingual",
         preferred_slide_style: raw.preferred_slide_style,
-        agentic_framework: raw.agentic_framework || "langgraph",
-        avatar_mode: raw.avatar_mode || "presenter_card",
+        avatar_mode: raw.avatar_mode || "none",
         avatar_position: raw.avatar_position || "bottom_right",
       }),
     });
@@ -548,23 +538,13 @@ taskForm.addEventListener("submit", async (event) => {
 });
 
 slideStyleSelect.addEventListener("change", updateStyleSelection);
-agentCatalogRoot.addEventListener("click", (event) => {
-  const button = event.target.closest(".skills-edit-button");
-  if (button) {
-    openSkillsEditor(button.dataset.agentKey);
-  }
-});
-skillsEditorClose.addEventListener("click", closeSkillsEditor);
-skillsEditorSave.addEventListener("click", saveSkillsEditor);
-skillsEditor.addEventListener("click", (event) => {
-  if (event.target === skillsEditor) {
-    closeSkillsEditor();
-  }
-});
 
 async function initialize() {
+  renderFlow(null);
   await loadSettings();
-  await Promise.all([loadModelOptions(), loadSlideStyles(), loadToolCatalog(), loadAgentCatalog(), loadAgentGraph(), loadQueue(), loadHealth()]);
+  await Promise.all([loadModelOptions(), loadSlideStyles(), loadToolCatalog(), loadQueue(), loadHealth()]);
+  const linkedTask = new URLSearchParams(window.location.search).get("task");
+  if (linkedTask) await pollTask(linkedTask);  // /?task=<id> reopens a run in the flow view
 }
 
 initialize().catch((error) => {

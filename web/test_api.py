@@ -45,7 +45,6 @@ from web.app import (
     finalize_task_artifacts,
     initialize_task_runtime,
     load_settings,
-    resolve_agent_skills_md,
     resolve_pipeline_python,
     write_task,
 )
@@ -69,9 +68,12 @@ from src.real_pipeline import (
     select_visual_asset,
     visual_asset_display_kind,
     split_subtitle_cues,
+    split_markdown_sections,
+    rebalance_slide_counts,
+    validate_plan,
+    tex_escape,
     target_content_slide_count,
     target_speaker_words,
-    tts_pacing_for_minutes,
 )
 from src.speech_synth import split_narration_chunks
 PNG_1X1 = base64.b64decode(
@@ -240,8 +242,6 @@ def main() -> None:
     upload_id_2 = None
     aimooc_project_id = None
     aimooc_project_ids = []
-    speech_skills_path = resolve_agent_skills_md("SpeechAgent")
-    speech_skills_bytes = speech_skills_path.read_bytes()
 
     try:
         with TestClient(app) as client:
@@ -306,46 +306,82 @@ def main() -> None:
             assert tools_manifest.status_code == 200
             assert tools_manifest.json()["manifest_path"].replace("\\", "/").endswith("src/tools/manifest.json")
 
-            agents = client.get("/api/agent-catalog")
-            assert agents.status_code == 200
-            agents_payload = agents.json()
-            assert any(item["key"] == "SpeechAgent" for item in agents_payload)
-            assert any(tool["key"] == "f5_queue" for item in agents_payload for tool in item["tools"])
-            agent_graph = client.get("/api/agent-graph")
-            assert agent_graph.status_code == 200
-            graph_payload = agent_graph.json()
-            assert graph_payload["framework"] == "langgraph"
-            assert graph_payload["compiled"] is True
-            assert graph_payload["execution_model"] == "supervisor + conditional edges + parallel fanout + repair cycles"
-            assert graph_payload["visited_check"][0] == "SupervisorAgent"
-            assert graph_payload["visited_check"][-1] == "RenderAgent"
-            assert any(edge["type"] == "parallel_fanout" for edge in graph_payload["edges"])
-            assert any(call.startswith("PlannerAgent.") for call in graph_payload["tool_call_check"])
-            assert "aimooc" in graph_payload["flows"]
-            assert "hermes_adapter" in graph_payload["flows"]["aimooc"]["frameworks"]
-            assert "openclaw_adapter" in graph_payload["flows"]["aimooc"]["frameworks"]
-            assert "CoursePlannerAgent" in graph_payload["aimooc_visited_check"]
-            frameworks = client.get("/api/agent-frameworks")
-            assert frameworks.status_code == 200
-            assert any(item["key"] == "langgraph" for item in frameworks.json())
-            assert any(item["key"] == "hermes_adapter" for item in frameworks.json())
-            assert any(item["key"] == "openclaw_adapter" for item in frameworks.json())
-            skills = client.get("/api/agents/SpeechAgent/skills.md")
-            assert skills.status_code == 200
-            assert "F5TTS synthesis" in skills.text
-            original_skills = skills.text
-            edited_skills = original_skills.rstrip() + "\n\n<!-- api edit roundtrip -->\n"
-            update_skills = client.put("/api/agents/SpeechAgent/skills.md", json={"content": edited_skills})
-            assert update_skills.status_code == 200
-            assert update_skills.json()["ok"] is True
-            assert "api edit roundtrip" in client.get("/api/agents/SpeechAgent/skills.md").text
-            restore_skills = client.put("/api/agents/SpeechAgent/skills.md", json={"content": original_skills})
-            assert restore_skills.status_code == 200
+            assert client.get("/api/agent-graph").status_code == 404
 
             assert target_content_slide_count(6) <= 14
             assert target_content_slide_count(6, 12) == 10
-            assert 44 <= target_speaker_words(6, 12) <= 56
+            # Budget uses the measured F5TTS rate (~1.3 words/s): 6 min, 10 content slides -> ~42 words.
+            assert 38 <= target_speaker_words(6, 12) <= 56
             assert 24 <= target_speaker_words(10) <= 60
+            assert 20 <= target_content_slide_count(20) <= 30
+            assert 45 <= target_content_slide_count(50) <= 60
+            assert 60 <= target_speaker_words(30) <= 140
+            ocr_md = chr(10).join(['# Thesis Title', 'front', '## Contents', '1 Intro ... 3', '## Chapter 1. Introduction', 'Why it matters.', '# ↑T ]', '## 8', 'more intro', '![](a.jpg)', '## 3.1 Method', 'Steps.', '## References', '[1] x', '## Appendix', 'extra'])
+            ocr_sections = split_markdown_sections(ocr_md)
+            assert [section["heading"] for section in ocr_sections] == ["Thesis Title", "Chapter 1. Introduction", "3.1 Method"]
+            assert "more intro" in ocr_sections[1]["text"] and "a.jpg" not in ocr_sections[1]["text"]
+            assert rebalance_slide_counts([10, 2, 0], 8) == [5, 2, 1]
+            thin = validate_plan(
+                {"title": "T", "slides": [
+                    {"title": "Slide " + "word " * 30, "bullets": ["only one"], "speaker": "The model detects triggers early. It uses activation statistics only."}
+                ] * 5},
+                10, {"content_slides": 10, "words_per_slide": 40},
+            )
+            assert "Core idea from the paper" not in thin["slides"][0]["bullets"], thin["slides"][0]["bullets"]
+            assert len(thin["slides"][0]["bullets"]) == 3 and thin["slides"][0]["title"].endswith("...")
+            from src.speech_synth import spoken_word_counts
+            from src.media import group_timings
+            assert spoken_word_counts("gains 39.6% - pre-update.") == [1, 4, 0, 2]
+            assert group_timings([(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7)], [1, 4, 0, 2]) == [(0, 1), (1, 5), (5, 5), (5, 7)]
+            from src.media import TAIWAN, leaked_english
+            assert leaked_english("這個 approach 在 CIFAR-10 上用 ResNet-18 與 BadNets") == ["approach"]
+            assert TAIWAN.convert("激活值扩展至") == "激活值擴展至"  # script only, ML terms kept
+            assert tex_escape(r"Computes $s_{i,l,k}$ at 5%") == r"Computes $s_{i,l,k}$ at 5\%"
+            assert tex_escape(r"Bad $x\foo$ and $5") == r"Bad \$x\textbackslash{}foo\$ and \$5"
+            assert tex_escape("bell\x07") == "bell"
+            assert tex_escape("state M_T and P_1:T, not PASS_TO_PASS") == r"state $M_{T}$ and $P_{1:T}$, not PASS\_TO\_PASS"
+            from pptx import Presentation as ReadPptx
+            from PIL import Image as PilImage
+            from src.pptx_export import build_pptx, paper_references
+            refs_md = "## 7 Conclusion\nDone.\n\n## References\n\n[1] A. Author. Paper one.\n\n[2] B. Author. Paper two.\n\nA Limitations 22 B Impact 23\n\n## A Limitations\nText."
+            assert paper_references(refs_md) == ["[1] A. Author. Paper one.", "[2] B. Author. Paper two."]
+            pptx_dir = fixture_dir / "pptx"
+            pptx_dir.mkdir(parents=True, exist_ok=True)
+            PilImage.new("RGB", (400, 200), "white").save(pptx_dir / "t1.png")
+            pptx_asset = {"id": "table_01", "kind": "table", "page": 3, "caption": "Table 1: Results.", "image": str(pptx_dir / "t1.png")}
+            extra_asset = {"id": "image_01", "kind": "image", "page": 4, "caption": "Figure 2: Method.", "image": str(pptx_dir / "t1.png")}
+            pptx_plan = {"title": "T", "authors": "A", "one_sentence_summary": "S", "sections": [{"title": "Part", "focus": "F"}],
+                         "slides": [{"title": "With table", "bullets": ["b1", "b2"], "speaker": "Narration one.", "section": "Part"},
+                                    {"title": "Text only", "bullets": ["b3"], "speaker": "Narration two.", "section": "Part"}]}
+            summary = build_pptx(pptx_plan, [pptx_asset, None], [pptx_asset, extra_asset], refs_md, pptx_dir / "deck.pptx")
+            # title, roadmap, divider, 2 content, appendix divider, 2 asset slides, 1 references slide
+            assert summary == {"slides": 9, "appendix_assets": 2, "references": 2}, summary
+            deck = ReadPptx(str(pptx_dir / "deck.pptx"))
+            assert deck.slides[3].notes_slide.notes_text_frame.text == "Narration one."
+            assert any(shape.shape_type == 13 for shape in deck.slides[3].shapes)  # the table picture
+            import fitz
+            from src.ocr_assets import trim_cut_lines
+            page = fitz.open().new_page()
+            page.insert_text((50, 100), "Table 6: caption line", fontsize=12)  # line spans y ~ 88-103
+            assert trim_cut_lines(page, fitz.Rect(40, 95, 300, 300)).y0 > 100  # sliced caption line pushed out
+            from src.deck_plan import spoken_text
+            assert spoken_text(r"retrieving from history $\mathcal{P}_{1:T}$.") == "retrieving from history P 1:T."
+            from src.pipeline_utils import extract_json
+            assert extract_json('{"a": "top-\\(k\\) and \\mathcal{M}\\n"}') == {"a": "top-\\(k\\) and \\mathcal{M}\n"}
+            from src.media import cues_from_word_timings, format_subtitle_cue, proportional_word_timings
+            long_cue = " ".join(f"word{i}" for i in range(30))
+            assert format_subtitle_cue(long_cue, max_chars=84).split() == long_cue.split()  # never drops words
+            # A long cue gets the time its words take, not an equal share: cue 2 has 5 words spoken over 4-9 s.
+            cues = cues_from_word_timings(
+                ["Short one.", "A much longer second cue here."],
+                [(0.0, 1.0), (1.0, 2.0), (4.0, 5.0), (5.0, 6.0), (6.0, 7.0), (7.0, 8.0), (8.0, 9.0)],
+                slide_end=10.0,
+            )
+            assert cues[0][:2] == (0.0, 2.3) and cues[1][:2] == (4.0, 9.5), cues
+            spans = proportional_word_timings(["a", "abcdefgh"], 0.0, 11.0)
+            assert spans[0] == (0.0, 2.0) and spans[1][1] == 11.0
+            assert sum(rebalance_slide_counts([1, 1, 1], 30)) == 30
+            assert len(rebalance_slide_counts([1] * 9, 5)) == 5
             long_speaker = expand_speaker_text("This slide introduces the method.", "Method", ["contrastive training", "backdoor robustness"], 10)
             assert len(long_speaker.split()) >= 20
             natural_speaker = expand_speaker_text("This slide introduces the method.", "Method", ["contrastive training", "backdoor robustness"], 6, 42)
@@ -402,12 +438,14 @@ def main() -> None:
             assert select_visual_asset(result_slide, [bad_equation, bad_logo, good_table], set()) == good_table
             assert select_visual_asset(result_method_slide, [framework_image, good_table], set()) == good_table
             assert assign_visual_assets([intro_slide, result_slide], [framework_image, good_table])[0] is None
+            watermark_as_table = {"id": "image_09", "kind": "image", "caption": "Table 4: AUROC and F1 comparison of detection methods", "body": "", "image": "seal.jpg"}
+            assert not is_usable_ocr_asset(watermark_as_table, "Layer selection method")
+            cifar10_table = {"id": "table_03", "kind": "table", "caption": "Table 1: AUROC comparison on the CIFAR-10 dataset", "body": "", "image": "t1.jpg"}
+            cifar100_table = {"id": "table_04", "kind": "table", "caption": "Table 3: AUROC comparison on the CIFAR-100 dataset", "body": "", "image": "t3.jpg"}
+            cifar10_slide = {"title": "Results: CIFAR-10 Performance", "bullets": ["Average AUROC comparison on CIFAR-10", "Outperforms baselines"]}
+            assert select_visual_asset(cifar10_slide, [cifar100_table, cifar10_table], set()) == cifar10_table
             mislabeled_table = {"id": "chart_01", "kind": "chart", "caption": "Table 5: Ablation study on each stage.", "body": "", "image": "chart.jpg"}
             assert visual_asset_display_kind(mislabeled_table) == "Table"
-            assert tts_pacing_for_minutes(6, 12)["voice_speed"] == 1.0
-            assert tts_pacing_for_minutes(6, 12)["sentence_pause"] == 0.0
-            assert tts_pacing_for_minutes(10)["voice_speed"] == 1.0
-            assert tts_pacing_for_minutes(10)["sentence_pause"] == 0.0
             assert len(split_narration_chunks("One sentence. " * 40, max_chars=80)) > 1
             subtitle_cues = split_subtitle_cues("This is a long subtitle sentence that should not cover the slide content. " * 4)
             assert len(subtitle_cues) > 2
@@ -675,7 +713,6 @@ def main() -> None:
                 "desired_minutes": payload.desired_minutes,
                 "target_slide_count": payload.target_slide_count,
                 "preferred_slide_style": payload.preferred_slide_style,
-                "agentic_framework": payload.agentic_framework,
                 "avatar_mode": payload.avatar_mode,
                 "avatar_position": payload.avatar_position,
                 "upload_id": upload_id,
@@ -811,8 +848,7 @@ def main() -> None:
             root = client.get("/")
             assert root.status_code == 200
             assert "Task History" in root.text
-            assert "Agentic graph" in root.text
-            assert "agent-graph" in root.text
+            assert "agent-graph" not in root.text
             assert client.get("/history").status_code == 200
             replay_page = client.get(f"/replay/{task_id}")
             assert replay_page.status_code == 200
@@ -849,7 +885,6 @@ def main() -> None:
                     conn.execute("DELETE FROM aimooc_versions WHERE project_id=?", (project_id,))
                     conn.execute("DELETE FROM aimooc_projects WHERE project_id=?", (project_id,))
                     conn.commit()
-        speech_skills_path.write_bytes(speech_skills_bytes)
         if fixture_dir.exists():
             shutil.rmtree(fixture_dir)
 
